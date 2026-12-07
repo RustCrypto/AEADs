@@ -244,3 +244,105 @@ mod chacha20_long {
         TAG
     );
 }
+
+/// Compares the AEAD against the cipher and the MAC applied separately, for message and
+/// associated data lengths that leave their backends at every alignment to each other.
+mod one_pass {
+    use chacha20::ChaCha20;
+    use chacha20poly1305::aead::{AeadInOut, KeyInit, array::Array, inout::InOutBuf};
+    use chacha20poly1305::{ChaCha20Poly1305, Tag};
+    use cipher::{KeyIvInit, StreamCipher, StreamCipherSeek};
+    use poly1305::{Poly1305, universal_hash::UniversalHash};
+
+    const KEY: [u8; 32] = [0x42; 32];
+    const NONCE: [u8; 12] = [0x24; 12];
+
+    fn two_pass_encrypt(associated_data: &[u8], plaintext: &[u8]) -> (Vec<u8>, Tag) {
+        let mut cipher = ChaCha20::new(&KEY.into(), &NONCE.into());
+        let mut mac_key = [0u8; 32];
+        cipher.apply_keystream(&mut mac_key);
+        cipher.seek(64u64);
+
+        let mut ciphertext = plaintext.to_vec();
+        cipher.apply_keystream(&mut ciphertext);
+
+        let mut mac = Poly1305::new(&mac_key.into());
+        mac.update_padded(associated_data);
+        mac.update_padded(&ciphertext);
+        let mut lengths = Array::default();
+        lengths[..8].copy_from_slice(&(associated_data.len() as u64).to_le_bytes());
+        lengths[8..].copy_from_slice(&(ciphertext.len() as u64).to_le_bytes());
+        mac.update(&[lengths]);
+
+        (ciphertext, mac.finalize())
+    }
+
+    #[test]
+    fn matches_two_pass() {
+        let aead = ChaCha20Poly1305::new(&KEY.into());
+        let nonce = NONCE.into();
+        let data: Vec<u8> = (0..9000u32)
+            .map(|i| (i * 31 + i / 251).to_le_bytes()[0])
+            .collect();
+
+        let lengths = (0..=1100).chain([4095, 4096, 4097, 8191, 8192, 8193, 9000]);
+        for len in lengths {
+            let plaintext = &data[..len];
+            for ad_len in [0, 1, 15, 16, 17, 32, 48, 64, 100, 112, 113, 128, 129] {
+                let associated_data = &data[len / 2..][..ad_len];
+                let (ciphertext, tag) = two_pass_encrypt(associated_data, plaintext);
+                let case = format!("len {len}, associated data len {ad_len}");
+
+                let mut in_place = plaintext.to_vec();
+                let in_place_tag = aead
+                    .encrypt_inout_detached(&nonce, associated_data, (&mut in_place[..]).into())
+                    .unwrap();
+                assert_eq!((&in_place, &in_place_tag), (&ciphertext, &tag), "{case}");
+
+                let mut out = vec![0; len];
+                let out_tag = aead
+                    .encrypt_inout_detached(
+                        &nonce,
+                        associated_data,
+                        InOutBuf::new(plaintext, &mut out).unwrap(),
+                    )
+                    .unwrap();
+                assert_eq!((&out, &out_tag), (&ciphertext, &tag), "{case}");
+
+                aead.decrypt_inout_detached(
+                    &nonce,
+                    associated_data,
+                    (&mut in_place[..]).into(),
+                    &tag,
+                )
+                .unwrap();
+                assert_eq!(in_place, plaintext, "{case}");
+
+                aead.decrypt_inout_detached(
+                    &nonce,
+                    associated_data,
+                    InOutBuf::new(&ciphertext, &mut out).unwrap(),
+                    &tag,
+                )
+                .unwrap();
+                assert_eq!(out, plaintext, "{case}");
+
+                if len > 0 {
+                    let mut modified = ciphertext.clone();
+                    modified[len - 1] ^= 1;
+                    assert!(
+                        aead.decrypt_inout_detached(
+                            &nonce,
+                            associated_data,
+                            (&mut modified[..]).into(),
+                            &tag,
+                        )
+                        .is_err(),
+                        "{case}"
+                    );
+                    assert!(modified.iter().all(|b| *b == 0), "{case}");
+                }
+            }
+        }
+    }
+}

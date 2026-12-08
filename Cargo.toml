@@ -61,3 +61,6 @@ aead-stream = { path = "aead-stream" }
 aes-gcm = { path = "aes-gcm" }
 
 aead = { git = "https://github.com/RustCrypto/traits" }
+
+chacha20 = { git = "https://github.com/RustCrypto/stream-ciphers.git", rev = "085b2c8e2f6b6a616ddd6163b01fea4f435aa2cf" }
+poly1305 = { git = "https://github.com/RustCrypto/universal-hashes.git", rev = "d5f04d7e06ca9c156844d870f8105db9adab561f" }

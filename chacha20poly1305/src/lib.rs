@@ -145,10 +145,12 @@
 //! ```
 
 mod cipher;
+mod fused;
 
 pub use aead::{self, AeadCore, AeadInOut, Error, KeyInit, KeySizeUser, consts};
 
 use crate::cipher::Cipher;
+pub use crate::fused::FusedCipher;
 use ::cipher::{KeyIvInit, StreamCipher, StreamCipherSeek};
 use aead::{
     TagPosition,
@@ -257,7 +259,7 @@ where
 
 impl<C, N> AeadInOut for ChaChaPoly1305<C, N>
 where
-    C: KeyIvInit<KeySize = U32, IvSize = N> + StreamCipher + StreamCipherSeek,
+    C: KeyIvInit<KeySize = U32, IvSize = N> + StreamCipher + StreamCipherSeek + FusedCipher,
     N: ArraySize,
 {
     fn encrypt_inout_detached(
@@ -266,6 +268,9 @@ where
         associated_data: &[u8],
         buffer: InOutBuf<'_, '_, u8>,
     ) -> Result<Tag, Error> {
+        if let Some(state) = fused::initial_state::<C>(&self.key, nonce) {
+            return fused::encrypt(&state, associated_data, buffer);
+        }
         Cipher::new(C::new(&self.key, nonce))?.encrypt_inout_detached(associated_data, buffer)
     }
 
@@ -276,6 +281,9 @@ where
         buffer: InOutBuf<'_, '_, u8>,
         tag: &Tag,
     ) -> Result<(), Error> {
+        if let Some(state) = fused::initial_state::<C>(&self.key, nonce) {
+            return fused::decrypt(&state, associated_data, buffer, tag);
+        }
         Cipher::new(C::new(&self.key, nonce))?.decrypt_inout_detached(associated_data, buffer, tag)
     }
 }

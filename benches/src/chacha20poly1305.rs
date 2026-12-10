@@ -24,7 +24,8 @@ fn bench(c: &mut Benchmarker) {
         });
         group.bench_function(BenchmarkId::new("decrypt", size), |b| {
             let cipher = ChaCha20Poly1305::new(&Default::default());
-            b.iter(|| cipher.decrypt(&Default::default(), &*buf))
+            let ciphertext = cipher.encrypt(&Default::default(), &*buf).unwrap();
+            b.iter(|| cipher.decrypt(&Default::default(), &*ciphertext).unwrap())
         });
     }
 

@@ -176,8 +176,7 @@ checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 [[package]]
 name = "chacha20"
 version = "0.10.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "65c35e4b699c7e15ccbe7ee35c005e4fc0a278d22238a2857e6ce2dadeda1b06"
+source = "git+https://github.com/RustCrypto/stream-ciphers.git?rev=085b2c8e2f6b6a616ddd6163b01fea4f435aa2cf#085b2c8e2f6b6a616ddd6163b01fea4f435aa2cf"
 dependencies = [
  "cfg-if",
  "cipher",
@@ -192,6 +191,7 @@ dependencies = [
  "aead",
  "chacha20",
  "cipher",
+ "cpufeatures",
  "poly1305",
  "zeroize",
 ]
@@ -424,8 +424,7 @@ dependencies = [
 [[package]]
 name = "poly1305"
 version = "0.9.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6e2d0073b297041425c7c3df6eb4792d598a15323fe63346852b092eca02904c"
+source = "git+https://github.com/RustCrypto/universal-hashes.git?rev=d5f04d7e06ca9c156844d870f8105db9adab561f#d5f04d7e06ca9c156844d870f8105db9adab561f"
 dependencies = [
  "cpufeatures",
  "universal-hash",

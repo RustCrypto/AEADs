@@ -26,6 +26,9 @@ cipher = "0.5"
 poly1305 = "0.9"
 zeroize = { version = "1.8", optional = true, default-features = false }
 
+[target.'cfg(target_arch = "x86_64")'.dependencies]
+cpufeatures = "0.3"
+
 [dev-dependencies]
 aead = { version = "0.6", features = ["dev"], default-features = false }
 

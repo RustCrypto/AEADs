@@ -114,17 +114,13 @@ pub type Nonce<NonceSize> = Array<u8, NonceSize>;
 pub type Tag<TagSize> = Array<u8, TagSize>;
 
 /// Trait implemented for valid tag sizes, i.e.
-/// [`U4`][consts::U4], [`U6`][consts::U6], [`U8`][consts::U8],
-/// [`U10`][consts::U10], [`U12`][consts::U12], [`U14`][consts::U14], and
-/// [`U16`][consts::U16].
+/// `U4`, `U6`, `U8`, `U10`, `U12`, `U14`, `U16`.
 pub trait TagSize: private::SealedTag {}
 
 impl<T: private::SealedTag> TagSize for T {}
 
 /// Trait implemented for valid nonce sizes, i.e.
-/// [`U7`][consts::U7], [`U8`][consts::U8], [`U9`][consts::U9],
-/// [`U10`][consts::U10], [`U11`][consts::U11], [`U12`][consts::U12], and
-/// [`U13`][consts::U13].
+/// `U7`, `U8`, `U9`, `U10`, `U11`, `U12`, `U13`.
 pub trait NonceSize: private::SealedNonce {}
 
 impl<T: private::SealedNonce> NonceSize for T {}
@@ -133,14 +129,8 @@ impl<T: private::SealedNonce> NonceSize for T {}
 ///
 /// Type parameters:
 /// - `C`: block cipher.
-/// - `M`: size of MAC tag in bytes, valid values:
-///   [`U4`][consts::U4], [`U6`][consts::U6], [`U8`][consts::U8],
-///   [`U10`][consts::U10], [`U12`][consts::U12], [`U14`][consts::U14],
-///   [`U16`][consts::U16].
-/// - `N`: size of nonce, valid values:
-///   [`U7`][consts::U7], [`U8`][consts::U8], [`U9`][consts::U9],
-///   [`U10`][consts::U10], [`U11`][consts::U11], [`U12`][consts::U12],
-///   [`U13`][consts::U13].
+/// - `M`: size of MAC tag in bytes, valid values: `U4`, `U6`, `U8`, `U10`, `U12`, `U14`, `U16`.
+/// - `N`: size of nonce, valid values: `U7`, `U8`, `U9`, `U10`, `U11`, `U12`, `U13`.
 #[derive(Clone)]
 pub struct Ccm<C, M, N>
 where

@@ -115,11 +115,9 @@ pub type Nonce<NonceSize> = Array<u8, NonceSize>;
 /// AES-GCM tags.
 pub type Tag<TagSize = U16> = Array<u8, TagSize>;
 
-/// Trait implemented for valid tag sizes, i.e.
-/// [`U12`][consts::U12], [`U13`][consts::U13], [`U14`][consts::U14],
-/// [`U15`][consts::U15] and [`U16`][consts::U16].
-/// When the crate feature `hazmat` is enabled, [`U4`][consts::U4] and
-/// [`U8`][consts::U8] are also supported.
+/// Trait implemented for valid tag sizes, i.e. `U12`, `U13`, `U14`, `U15` and `U16`.
+///
+/// When the crate feature `hazmat` is enabled, `U4` and `U8` are also supported.
 pub trait TagSize: private::SealedTagSize {}
 
 impl<T: private::SealedTagSize> TagSize for T {}

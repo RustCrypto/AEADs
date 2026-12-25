@@ -15,6 +15,9 @@ rust-version = "1.85"
 [dependencies]
 aead = { version = "0.6", default-features = false }
 
+[dev-dependencies]
+aes-gcm = { path = "../aes-gcm", default-features = false, features = ["aes"] }
+
 [features]
 alloc = ["aead/alloc"]
 

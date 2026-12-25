@@ -20,6 +20,7 @@ name = "aead-stream"
 version = "0.6.0"
 dependencies = [
  "aead",
+ "aes-gcm",
 ]
 
 [[package]]

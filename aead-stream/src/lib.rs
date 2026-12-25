@@ -7,6 +7,136 @@
 )]
 #![allow(clippy::upper_case_acronyms)]
 
+//! # Usage
+//!
+//! Encrypt a sequence of message segments with [`EncryptorBE32`], passing the
+//! same associated data (here, a header) with every segment. All segments
+//! except the final one are encrypted with [`Encryptor::encrypt_next_in_place`];
+//! the final segment is encrypted with [`Encryptor::encrypt_last_in_place`],
+//! which marks it as the end of the stream. [`DecryptorBE32`] decrypts the
+//! segments in the same order.
+//!
+//! The in-place API works without the `alloc` feature. The buffer must
+//! implement [`aead::Buffer`] and have room for the authentication tag
+//! (16 bytes for AES-GCM). This example uses a small stack buffer whose
+//! implementation is hidden.
+//!
+//! ```
+//! # fn main() -> Result<(), aead_stream::aead::Error> {
+//! use aead_stream::{
+//!     DecryptorBE32, EncryptorBE32, Nonce, StreamBE32,
+//!     aead::{Buffer, Error, Key},
+//! };
+//! use aes_gcm::Aes128Gcm;
+//!
+//! # /// Fixed-capacity buffer implementing `aead::Buffer`.
+//! # struct StackBuf {
+//! #     bytes: [u8; 64],
+//! #     len: usize,
+//! # }
+//! #
+//! # impl StackBuf {
+//! #     fn from_slice(slice: &[u8]) -> Self {
+//! #         let mut bytes = [0u8; 64];
+//! #         bytes[..slice.len()].copy_from_slice(slice);
+//! #         Self {
+//! #             bytes,
+//! #             len: slice.len(),
+//! #         }
+//! #     }
+//! # }
+//! #
+//! # impl AsRef<[u8]> for StackBuf {
+//! #     fn as_ref(&self) -> &[u8] {
+//! #         &self.bytes[..self.len]
+//! #     }
+//! # }
+//! #
+//! # impl AsMut<[u8]> for StackBuf {
+//! #     fn as_mut(&mut self) -> &mut [u8] {
+//! #         &mut self.bytes[..self.len]
+//! #     }
+//! # }
+//! #
+//! # impl Buffer for StackBuf {
+//! #     fn extend_from_slice(&mut self, other: &[u8]) -> Result<(), Error> {
+//! #         let end = self.len + other.len();
+//! #         if end > self.bytes.len() {
+//! #             return Err(Error);
+//! #         }
+//! #         self.bytes[self.len..end].copy_from_slice(other);
+//! #         self.len = end;
+//! #         Ok(())
+//! #     }
+//! #
+//! #     fn truncate(&mut self, len: usize) {
+//! #         self.len = self.len.min(len);
+//! #     }
+//! # }
+//! #
+//! let key = Key::<Aes128Gcm>::from([0x42; 16]);
+//! // STREAM nonce: the AEAD nonce size minus 5 bytes of STREAM overhead.
+//! let nonce = Nonce::<Aes128Gcm, StreamBE32<Aes128Gcm>>::from([0x24; 7]);
+//! let header = b"header";
+//!
+//! let mut encryptor = EncryptorBE32::<Aes128Gcm>::new(&key, &nonce);
+//! let mut first = StackBuf::from_slice(b"first segment");
+//! encryptor.encrypt_next_in_place(header, &mut first)?;
+//! let mut last = StackBuf::from_slice(b"last segment");
+//! encryptor.encrypt_last_in_place(header, &mut last)?;
+//!
+//! // `first` and `last` now contain ciphertext followed by a tag.
+//! assert_ne!(first.as_ref(), b"first segment");
+//!
+//! let mut decryptor = DecryptorBE32::<Aes128Gcm>::new(&key, &nonce);
+//! decryptor.decrypt_next_in_place(header, &mut first)?;
+//! decryptor.decrypt_last_in_place(header, &mut last)?;
+//! assert_eq!(first.as_ref(), b"first segment");
+//! assert_eq!(last.as_ref(), b"last segment");
+//! # Ok(())
+//! # }
+//! ```
+//!
+//! ## Allocating API
+//!
+//! With the `alloc` feature enabled, [`Encryptor::encrypt_next`],
+//! [`Encryptor::encrypt_last`], [`Decryptor::decrypt_next`], and
+//! [`Decryptor::decrypt_last`] return freshly allocated `Vec`s instead.
+//! [`StreamLE31`] is the other supported STREAM flavor; it uses a 31-bit
+//! little-endian counter, so its nonce overhead is 4 bytes.
+//!
+#![cfg_attr(feature = "alloc", doc = "```")]
+#![cfg_attr(not(feature = "alloc"), doc = "```ignore")]
+//! # fn main() -> Result<(), aead_stream::aead::Error> {
+//! // NOTE: requires the `alloc` feature
+//! use aead_stream::{
+//!     DecryptorLE31, EncryptorLE31, Nonce, StreamLE31,
+//!     aead::{Key, Payload},
+//! };
+//! use aes_gcm::Aes128Gcm;
+//!
+//! let key = Key::<Aes128Gcm>::from([0x42; 16]);
+//! let nonce = Nonce::<Aes128Gcm, StreamLE31<Aes128Gcm>>::from([0x24; 8]);
+//!
+//! let mut encryptor = EncryptorLE31::<Aes128Gcm>::new(&key, &nonce);
+//! let c0 = encryptor.encrypt_next(Payload {
+//!     msg: b"first segment",
+//!     aad: b"header",
+//! })?;
+//! let c1 = encryptor.encrypt_last(&b"last segment"[..])?;
+//!
+//! let mut decryptor = DecryptorLE31::<Aes128Gcm>::new(&key, &nonce);
+//! let p0 = decryptor.decrypt_next(Payload {
+//!     msg: &c0,
+//!     aad: b"header",
+//! })?;
+//! let p1 = decryptor.decrypt_last(&c1[..])?;
+//! assert_eq!(p0, b"first segment");
+//! assert_eq!(p1, b"last segment");
+//! # Ok(())
+//! # }
+//! ```
+
 #[cfg(feature = "alloc")]
 extern crate alloc;
 

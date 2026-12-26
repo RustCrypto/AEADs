@@ -17,15 +17,12 @@ pub use aead::{
     array::{Array, AsArrayRef, AssocArraySize},
 };
 
-use aead::{
-    TagPosition,
-    array::ArraySize,
-    inout::{InOut, InOutBuf},
-};
+use aead::{TagPosition, array::ArraySize, inout::InOutBuf};
 use cipher::{
-    BlockCipherDecrypt, BlockCipherEncrypt, BlockSizeUser,
-    consts::{U2, U12, U16},
-    typenum::Prod,
+    BlockCipherDecBackend, BlockCipherDecClosure, BlockCipherDecrypt, BlockCipherEncBackend,
+    BlockCipherEncClosure, BlockCipherEncrypt, BlockSizeUser, ParBlocks,
+    consts::{U12, U16},
+    typenum::Unsigned,
 };
 use core::{fmt, marker::PhantomData};
 use ctutils::CtEq;
@@ -39,7 +36,6 @@ pub type Tag<TagSize> = Array<u8, TagSize>;
 
 type BlockSize = U16;
 pub(crate) type Block = Array<u8, BlockSize>;
-type DoubleBlock = Array<u8, Prod<BlockSize, U2>>;
 
 mod sealed {
     use aead::array::{
@@ -206,51 +202,14 @@ where
             return Err(Error);
         }
 
-        // First, try to process many blocks at once.
-        let (tail, index, mut offset_i, mut checksum_i) = self.wide_encrypt(nonce, buffer);
-
-        let mut i = index;
-
-        // Then, process the remaining blocks.
-        let (blocks, mut tail): (InOutBuf<'_, '_, Block>, _) = tail.into_chunks();
-
-        for p_i in blocks {
-            // offset_i = offset_{i-1} xor L_{ntz(i)}
-            inplace_xor(&mut offset_i, &self.ll[ntz(i)]);
-            // checksum_i = checksum_{i-1} xor p_i
-            inplace_xor(&mut checksum_i, p_i.get_in());
-            // c_i = offset_i xor ENCIPHER(K, p_i xor offset_i)
-            let mut c_i = p_i;
-            c_i.xor_in2out(&offset_i);
-            self.cipher.encrypt_block(c_i.get_out());
-            inplace_xor(c_i.get_out(), &offset_i);
-
-            i += 1;
-        }
-
-        // Process any partial blocks.
-        if !tail.is_empty() {
-            let remaining_bytes = tail.len();
-
-            // offset_* = offset_m xor L_*
-            inplace_xor(&mut offset_i, &self.ll_star);
-            // Pad = ENCIPHER(K, offset_*)
-            let mut pad = Block::default();
-            inplace_xor(&mut pad, &offset_i);
-            self.cipher.encrypt_block(&mut pad);
-            // checksum_* = checksum_m xor (P_* || 1 || zeros(127-bitlen(P_*)))
-            let checksum_rhs = &mut [0u8; 16];
-            checksum_rhs[..remaining_bytes].copy_from_slice(tail.get_in());
-            checksum_rhs[remaining_bytes] = 0b1000_0000;
-            inplace_xor(&mut checksum_i, checksum_rhs.as_array_ref());
-            // C_* = P_* xor Pad[1..bitlen(P_*)]
-            let p_star = tail.get_out();
-            let pad = &mut pad[..p_star.len()];
-            tail.xor_in2out(pad);
-        }
-
-        let tag = self.compute_tag(associated_data, &mut checksum_i, &offset_i);
-
+        let mut tag = Tag::<TagSize>::default();
+        self.cipher.encrypt_with_backend(EncryptClosure {
+            ocb: self,
+            nonce,
+            associated_data,
+            buffer,
+            tag: &mut tag,
+        });
         Ok(tag)
     }
 
@@ -290,150 +249,209 @@ where
         if (buffer.len() > max_len) || (associated_data.len() > max_len) {
             return Err(Error);
         }
+        // The initial offset is computed with the encryption direction.
+        let mut state = State::new(initial_offset(&self.cipher, nonce, TagSize::to_u32()));
 
-        // First, try to process many blocks at once.
-        let (tail, index, mut offset_i, mut checksum_i) = self.wide_decrypt(nonce, buffer);
+        // Decrypt the full blocks in parallel, using the decryption backend.
+        let full_len = buffer.len() / BLOCK_LEN * BLOCK_LEN;
+        let (blocks, tail) = buffer.split_at(full_len);
+        self.cipher.decrypt_with_backend(DecryptClosure {
+            ocb: self,
+            blocks,
+            state: &mut state,
+        });
 
-        let mut i = index;
-
-        // Then, process the remaining blocks.
-        let (blocks, mut tail): (InOutBuf<'_, '_, Block>, _) = tail.into_chunks();
-        for c_i in blocks {
-            // offset_i = offset_{i-1} xor L_{ntz(i)}
-            inplace_xor(&mut offset_i, &self.ll[ntz(i)]);
-            // p_i = offset_i xor DECIPHER(K, c_i xor offset_i)
-            let mut p_i = c_i;
-            p_i.xor_in2out(&offset_i);
-            self.cipher.decrypt_block(p_i.get_out());
-            inplace_xor(p_i.get_out(), &offset_i);
-            // checksum_i = checksum_{i-1} xor p_i
-            inplace_xor(&mut checksum_i, p_i.get_out());
-
-            i += 1;
-        }
-
-        // Process any partial blocks.
-        if !tail.is_empty() {
-            let remaining_bytes = tail.len();
-
-            // offset_* = offset_m xor L_*
-            inplace_xor(&mut offset_i, &self.ll_star);
-            // Pad = ENCIPHER(K, offset_*)
-            let mut pad = Block::default();
-            inplace_xor(&mut pad, &offset_i);
-            self.cipher.encrypt_block(&mut pad);
-            // P_* = C_* xor Pad[1..bitlen(C_*)]
-            let c_star = tail.get_in();
-            let pad = &mut pad[..c_star.len()];
-            tail.xor_in2out(pad);
-            // checksum_* = checksum_m xor (P_* || 1 || zeros(127-bitlen(P_*)))
-            let checksum_rhs = &mut [0u8; 16];
-            checksum_rhs[..remaining_bytes].copy_from_slice(tail.get_out());
-            checksum_rhs[remaining_bytes] = 0b1000_0000;
-            inplace_xor(&mut checksum_i, checksum_rhs.as_array_ref());
-        }
-
-        Ok(self.compute_tag(associated_data, &mut checksum_i, &offset_i))
+        // Process any partial block, then compute the tag (including the AAD hash).
+        // Both use encryption, so they share a single encryption backend.
+        let mut tag = Tag::<TagSize>::default();
+        self.cipher.encrypt_with_backend(DecryptFinishClosure {
+            ocb: self,
+            associated_data,
+            tail,
+            state: &mut state,
+            tag: &mut tag,
+        });
+        Ok(tag)
     }
 
-    /// Encrypts plaintext in groups of two.
-    ///
-    /// Adapted from https://www.cs.ucdavis.edu/~rogaway/ocb/news/code/ocb.c
-    fn wide_encrypt<'i, 'o>(
-        &self,
-        nonce: &Nonce<NonceSize>,
-        buffer: InOutBuf<'i, 'o, u8>,
-    ) -> (InOutBuf<'i, 'o, u8>, usize, Block, Block) {
-        const WIDTH: usize = 2;
+    /// Encrypts full plaintext blocks using the encryption backend, processing
+    /// `ParBlocksSize` blocks at a time.
+    fn encrypt_blocks<B>(&self, backend: &B, blocks: InOutBuf<'_, '_, u8>, state: &mut State)
+    where
+        B: BlockCipherEncBackend<BlockSize = U16>,
+    {
+        let (blocks, partial) = blocks.into_chunks::<U16>();
+        debug_assert!(partial.is_empty());
 
-        let mut i = 1;
+        let (chunks, rest) = blocks.into_chunks::<B::ParBlocksSize>();
 
-        let mut offset_i = [Block::default(); WIDTH];
-        offset_i[1] = initial_offset(&self.cipher, nonce, TagSize::to_u32());
-        let mut checksum_i = Block::default();
-
-        let (wide_blocks, tail): (InOutBuf<'_, '_, DoubleBlock>, _) = buffer.into_chunks();
-        for wide_block in wide_blocks.into_iter() {
-            let mut p_i = split_into_two_blocks(wide_block);
-            // checksum_i = checksum_{i-1} xor p_i
-            for p_ij in &p_i {
-                inplace_xor(&mut checksum_i, p_ij.get_in());
+        for mut chunk in chunks {
+            let mut offsets = ParBlocks::<B>::default();
+            for (j, offset_j) in offsets.iter_mut().enumerate() {
+                state.next_offset(&self.ll);
+                *offset_j = state.offset;
+                let mut p_ij = chunk.get(j);
+                // checksum_i = checksum_{i-1} xor p_i
+                inplace_xor(&mut state.checksum, p_ij.get_in());
+                // p_i xor offset_i
+                p_ij.xor_in2out(offset_j);
             }
 
-            // offset_i = offset_{i-1} xor L_{ntz(i)}
-            offset_i[0] = offset_i[1];
-            inplace_xor(&mut offset_i[0], &self.ll[ntz(i)]);
-            offset_i[1] = offset_i[0];
-            inplace_xor(&mut offset_i[1], &self.ll[ntz(i + 1)]);
+            backend.encrypt_par_blocks_inplace(chunk.get_out());
 
             // c_i = offset_i xor ENCIPHER(K, p_i xor offset_i)
-            for j in 0..p_i.len() {
-                p_i[j].xor_in2out(&offset_i[j]);
-                self.cipher.encrypt_block(p_i[j].get_out());
-                inplace_xor(p_i[j].get_out(), &offset_i[j]);
+            for (j, offset_j) in offsets.iter().enumerate() {
+                inplace_xor(chunk.get(j).get_out(), offset_j);
             }
-
-            i += WIDTH;
         }
 
-        (tail, i, offset_i[offset_i.len() - 1], checksum_i)
-    }
-
-    /// Decrypts plaintext in groups of two.
-    ///
-    /// Adapted from https://www.cs.ucdavis.edu/~rogaway/ocb/news/code/ocb.c
-    fn wide_decrypt<'i, 'o>(
-        &self,
-        nonce: &Nonce<NonceSize>,
-        buffer: InOutBuf<'i, 'o, u8>,
-    ) -> (InOutBuf<'i, 'o, u8>, usize, Block, Block) {
-        const WIDTH: usize = 2;
-
-        let mut i = 1;
-
-        let mut offset_i = [Block::default(); WIDTH];
-        offset_i[1] = initial_offset(&self.cipher, nonce, TagSize::to_u32());
-        let mut checksum_i = Block::default();
-
-        let (wide_blocks, tail): (InOutBuf<'_, '_, DoubleBlock>, _) = buffer.into_chunks();
-        for wide_block in wide_blocks.into_iter() {
-            let mut c_i = split_into_two_blocks(wide_block);
-
-            // offset_i = offset_{i-1} xor L_{ntz(i)}
-            offset_i[0] = offset_i[1];
-            inplace_xor(&mut offset_i[0], &self.ll[ntz(i)]);
-            offset_i[1] = offset_i[0];
-            inplace_xor(&mut offset_i[1], &self.ll[ntz(i + 1)]);
-
-            // p_i = offset_i xor DECIPHER(K, c_i xor offset_i)
+        // Remaining full blocks (fewer than `ParBlocksSize`).
+        for mut p_i in rest {
+            state.next_offset(&self.ll);
             // checksum_i = checksum_{i-1} xor p_i
-            for j in 0..c_i.len() {
-                c_i[j].xor_in2out(&offset_i[j]);
-                self.cipher.decrypt_block(c_i[j].get_out());
-                inplace_xor(c_i[j].get_out(), &offset_i[j]);
-                inplace_xor(&mut checksum_i, c_i[j].get_out());
-            }
-
-            i += WIDTH;
+            inplace_xor(&mut state.checksum, p_i.get_in());
+            // c_i = offset_i xor ENCIPHER(K, p_i xor offset_i)
+            p_i.xor_in2out(&state.offset);
+            backend.encrypt_block_inplace(p_i.get_out());
+            inplace_xor(p_i.get_out(), &state.offset);
         }
-
-        (tail, i, offset_i[offset_i.len() - 1], checksum_i)
     }
 
-    /// Computes HASH function defined in https://www.rfc-editor.org/rfc/rfc7253.html#section-4.1
-    fn hash(&self, associated_data: &[u8]) -> Block {
+    /// Decrypts full ciphertext blocks using the decryption backend, processing
+    /// `ParBlocksSize` blocks at a time.
+    fn decrypt_blocks<B>(&self, backend: &B, blocks: InOutBuf<'_, '_, u8>, state: &mut State)
+    where
+        B: BlockCipherDecBackend<BlockSize = U16>,
+    {
+        let (blocks, partial) = blocks.into_chunks::<U16>();
+        debug_assert!(partial.is_empty());
+
+        let (chunks, rest) = blocks.into_chunks::<B::ParBlocksSize>();
+
+        for mut chunk in chunks {
+            let mut offsets = ParBlocks::<B>::default();
+            for (j, offset_j) in offsets.iter_mut().enumerate() {
+                state.next_offset(&self.ll);
+                *offset_j = state.offset;
+                // c_i xor offset_i
+                chunk.get(j).xor_in2out(offset_j);
+            }
+
+            backend.decrypt_par_blocks_inplace(chunk.get_out());
+
+            for (j, offset_j) in offsets.iter().enumerate() {
+                // p_i = offset_i xor DECIPHER(K, c_i xor offset_i)
+                let mut p_ij = chunk.get(j);
+                let p_ij = p_ij.get_out();
+                inplace_xor(p_ij, offset_j);
+                // checksum_i = checksum_{i-1} xor p_i
+                inplace_xor(&mut state.checksum, p_ij);
+            }
+        }
+
+        // Remaining full blocks (fewer than `ParBlocksSize`).
+        for mut c_i in rest {
+            state.next_offset(&self.ll);
+            // p_i = offset_i xor DECIPHER(K, c_i xor offset_i)
+            c_i.xor_in2out(&state.offset);
+            backend.decrypt_block_inplace(c_i.get_out());
+            let p_i = c_i.get_out();
+            inplace_xor(p_i, &state.offset);
+            // checksum_i = checksum_{i-1} xor p_i
+            inplace_xor(&mut state.checksum, p_i);
+        }
+    }
+
+    /// Processes any partial plaintext block (encryption).
+    fn encrypt_partial<B>(&self, backend: &B, mut tail: InOutBuf<'_, '_, u8>, state: &mut State)
+    where
+        B: BlockCipherEncBackend<BlockSize = U16>,
+    {
+        if tail.is_empty() {
+            return;
+        }
+        let remaining_bytes = tail.len();
+
+        // offset_* = offset_m xor L_*
+        inplace_xor(&mut state.offset, &self.ll_star);
+        // Pad = ENCIPHER(K, offset_*)
+        let mut pad = state.offset;
+        backend.encrypt_block_inplace(&mut pad);
+        // checksum_* = checksum_m xor (P_* || 1 || zeros(127-bitlen(P_*)))
+        let mut checksum_rhs = Block::default();
+        checksum_rhs[..remaining_bytes].copy_from_slice(tail.get_in());
+        checksum_rhs[remaining_bytes] = 0b1000_0000;
+        inplace_xor(&mut state.checksum, &checksum_rhs);
+        // C_* = P_* xor Pad[1..bitlen(P_*)]
+        tail.xor_in2out(&pad[..remaining_bytes]);
+    }
+
+    /// Processes any partial ciphertext block (decryption uses encryption for the pad).
+    fn decrypt_partial<B>(&self, backend: &B, mut tail: InOutBuf<'_, '_, u8>, state: &mut State)
+    where
+        B: BlockCipherEncBackend<BlockSize = U16>,
+    {
+        if tail.is_empty() {
+            return;
+        }
+        let remaining_bytes = tail.len();
+
+        // offset_* = offset_m xor L_*
+        inplace_xor(&mut state.offset, &self.ll_star);
+        // Pad = ENCIPHER(K, offset_*)
+        let mut pad = state.offset;
+        backend.encrypt_block_inplace(&mut pad);
+        // P_* = C_* xor Pad[1..bitlen(C_*)]
+        tail.xor_in2out(&pad[..remaining_bytes]);
+        // checksum_* = checksum_m xor (P_* || 1 || zeros(127-bitlen(P_*)))
+        let mut checksum_rhs = Block::default();
+        checksum_rhs[..remaining_bytes].copy_from_slice(tail.get_out());
+        checksum_rhs[remaining_bytes] = 0b1000_0000;
+        inplace_xor(&mut state.checksum, &checksum_rhs);
+    }
+
+    /// Computes HASH function defined in <https://www.rfc-editor.org/rfc/rfc7253.html#section-4.1>,
+    /// processing `ParBlocksSize` AAD blocks at a time.
+    fn hash<B>(&self, backend: &B, associated_data: &[u8]) -> Block
+    where
+        B: BlockCipherEncBackend<BlockSize = U16>,
+    {
         let mut offset_i = Block::default();
         let mut sum_i = Block::default();
 
         let mut i = 1;
         let (blocks, remaining) = Block::slice_as_chunks(associated_data);
-        for a_i in blocks {
+
+        let par = B::ParBlocksSize::USIZE;
+        let num_chunks = blocks.len() / par;
+        let (chunks, rest) = blocks.split_at(num_chunks * par);
+
+        for chunk in chunks.chunks_exact(par.max(1)) {
+            let mut tmp = ParBlocks::<B>::default();
+            for (a_ij, tmp_j) in chunk.iter().zip(tmp.iter_mut()) {
+                // offset_i = offset_{i-1} xor L_{ntz(i)}
+                inplace_xor(&mut offset_i, &self.ll[ntz(i)]);
+                // A_i xor offset_i
+                *tmp_j = *a_ij;
+                inplace_xor(tmp_j, &offset_i);
+                i += 1;
+            }
+
+            backend.encrypt_par_blocks_inplace(&mut tmp);
+
+            // Sum_i = Sum_{i-1} xor ENCIPHER(K, A_i xor offset_i)
+            for tmp_j in &tmp {
+                inplace_xor(&mut sum_i, tmp_j);
+            }
+        }
+
+        for a_i in rest {
             // offset_i = offset_{i-1} xor L_{ntz(i)}
             inplace_xor(&mut offset_i, &self.ll[ntz(i)]);
             // Sum_i = Sum_{i-1} xor ENCIPHER(K, A_i xor offset_i)
             let mut a_i = *a_i;
             inplace_xor(&mut a_i, &offset_i);
-            self.cipher.encrypt_block(&mut a_i);
+            backend.encrypt_block_inplace(&mut a_i);
             inplace_xor(&mut sum_i, &a_i);
 
             i += 1;
@@ -441,37 +459,39 @@ where
 
         // Process any partial blocks.
         if !remaining.is_empty() {
-            let processed_bytes = (i - 1) * 16;
-            let remaining_bytes = associated_data.len() - processed_bytes;
+            let remaining_bytes = remaining.len();
 
             // offset_* = offset_m xor L_*
             inplace_xor(&mut offset_i, &self.ll_star);
             // CipherInput = (A_* || 1 || zeros(127-bitlen(A_*))) xor offset_*
             let mut cipher_input = Block::default();
-            cipher_input[..remaining_bytes].copy_from_slice(&associated_data[processed_bytes..]);
+            cipher_input[..remaining_bytes].copy_from_slice(remaining);
             cipher_input[remaining_bytes] = 0b1000_0000;
-            //let cipher_input = Block::from_mut_slice(cipher_input);
             inplace_xor(&mut cipher_input, &offset_i);
             // Sum = Sum_m xor ENCIPHER(K, CipherInput)
-            self.cipher.encrypt_block(&mut cipher_input);
+            backend.encrypt_block_inplace(&mut cipher_input);
             inplace_xor(&mut sum_i, &cipher_input);
         }
 
         sum_i
     }
 
-    fn compute_tag(
+    fn compute_tag<B>(
         &self,
+        backend: &B,
         associated_data: &[u8],
         checksum_m: &mut Block,
         offset_m: &Block,
-    ) -> Tag<TagSize> {
+    ) -> Tag<TagSize>
+    where
+        B: BlockCipherEncBackend<BlockSize = U16>,
+    {
         // Tag = ENCIPHER(K, checksum_m xor offset_m xor L_$) xor HASH(K,A)
         let full_tag = checksum_m;
         inplace_xor(full_tag, offset_m);
         inplace_xor(full_tag, &self.ll_dollar);
-        self.cipher.encrypt_block(full_tag);
-        inplace_xor(full_tag, &self.hash(associated_data));
+        backend.encrypt_block_inplace(full_tag);
+        inplace_xor(full_tag, &self.hash(backend, associated_data));
 
         // truncate the tag to the required length
         Tag::try_from(&full_tag[..TagSize::to_usize()]).expect("tag size mismatch")
@@ -513,13 +533,10 @@ where
 }
 
 /// Computes nonce-dependent variables as defined
-/// in https://www.rfc-editor.org/rfc/rfc7253.html#section-4.2
+/// in <https://www.rfc-editor.org/rfc/rfc7253.html#section-4.2>
 #[allow(clippy::cast_possible_truncation, reason = "TODO")]
-fn nonce_dependent_variables<
-    Cipher: BlockSizeUser<BlockSize = U16> + BlockCipherEncrypt,
-    NonceSize: sealed::NonceSizes,
->(
-    cipher: &Cipher,
+fn nonce_dependent_variables<NonceSize: sealed::NonceSizes>(
+    encrypt_block: impl FnOnce(&mut Block),
     nn: &Nonce<NonceSize>,
     tag_len: u32,
 ) -> (usize, [u8; 24]) {
@@ -538,7 +555,7 @@ fn nonce_dependent_variables<
     let top = nonce & !0b111111;
 
     let mut ktop = Block::from(top.to_be_bytes());
-    cipher.encrypt_block(&mut ktop);
+    encrypt_block(&mut ktop);
     let ktop = ktop.as_mut_slice();
 
     // stretch = Ktop || (Ktop[1..64] xor Ktop[9..72])
@@ -553,7 +570,7 @@ fn nonce_dependent_variables<
 }
 
 /// Computes the initial offset as defined
-/// in https://www.rfc-editor.org/rfc/rfc7253.html#section-4.2
+/// in <https://www.rfc-editor.org/rfc/rfc7253.html#section-4.2>
 #[allow(clippy::unwrap_used)]
 fn initial_offset<
     Cipher: BlockSizeUser<BlockSize = U16> + BlockCipherEncrypt,
@@ -563,7 +580,30 @@ fn initial_offset<
     nn: &Nonce<NonceSize>,
     tag_size: u32,
 ) -> Block {
-    let (bottom, stretch) = nonce_dependent_variables(cipher, nn, tag_size);
+    initial_offset_with(|block| cipher.encrypt_block(block), nn, tag_size)
+}
+
+/// Computes the initial offset using an encryption backend.
+#[inline]
+fn initial_offset_with_backend<B, NonceSize>(
+    backend: &B,
+    nn: &Nonce<NonceSize>,
+    tag_size: u32,
+) -> Block
+where
+    B: BlockCipherEncBackend<BlockSize = U16>,
+    NonceSize: sealed::NonceSizes,
+{
+    initial_offset_with(|block| backend.encrypt_block_inplace(block), nn, tag_size)
+}
+
+#[allow(clippy::unwrap_used)]
+fn initial_offset_with<NonceSize: sealed::NonceSizes>(
+    encrypt_block: impl FnOnce(&mut Block),
+    nn: &Nonce<NonceSize>,
+    tag_size: u32,
+) -> Block {
+    let (bottom, stretch) = nonce_dependent_variables(encrypt_block, nn, tag_size);
     let stretch_low = u128::from_be_bytes((&stretch[..16]).try_into().unwrap());
     let stretch_hi = u64::from_be_bytes((&stretch[16..24]).try_into().unwrap());
     let stretch_hi = u128::from(stretch_hi);
@@ -592,11 +632,160 @@ pub(crate) fn ntz(n: usize) -> usize {
     n.trailing_zeros() as usize
 }
 
-#[inline]
-pub(crate) fn split_into_two_blocks<'i, 'o>(
-    two_blocks: InOut<'i, 'o, DoubleBlock>,
-) -> [InOut<'i, 'o, Block>; 2] {
-    Array::<InOut<'i, 'o, Block>, U2>::from(two_blocks).into()
+/// Block length in bytes.
+const BLOCK_LEN: usize = 16;
+
+/// Running offset, checksum, and block index.
+struct State {
+    i: usize,
+    offset: Block,
+    checksum: Block,
+}
+
+impl State {
+    fn new(offset_0: Block) -> Self {
+        Self {
+            i: 1,
+            offset: offset_0,
+            checksum: Block::default(),
+        }
+    }
+
+    /// `offset_i = offset_{i-1} xor L_{ntz(i)}`
+    #[inline]
+    fn next_offset<const L_TABLE_SIZE: usize>(&mut self, ll: &[Block; L_TABLE_SIZE]) {
+        inplace_xor(&mut self.offset, &ll[ntz(self.i)]);
+        self.i += 1;
+    }
+}
+
+/// [`BlockCipherEncClosure`] which encrypts a message and computes its tag.
+struct EncryptClosure<'a, 'i, 'o, Cipher, NonceSize, TagSize, const L_TABLE_SIZE: usize>
+where
+    NonceSize: sealed::NonceSizes,
+    TagSize: sealed::TagSizes,
+{
+    ocb: &'a Ocb3<Cipher, NonceSize, TagSize, L_TABLE_SIZE>,
+    nonce: &'a Nonce<NonceSize>,
+    associated_data: &'a [u8],
+    buffer: InOutBuf<'i, 'o, u8>,
+    tag: &'a mut Tag<TagSize>,
+}
+
+impl<Cipher, NonceSize, TagSize, const L_TABLE_SIZE: usize> BlockSizeUser
+    for EncryptClosure<'_, '_, '_, Cipher, NonceSize, TagSize, L_TABLE_SIZE>
+where
+    NonceSize: sealed::NonceSizes,
+    TagSize: sealed::TagSizes,
+{
+    type BlockSize = U16;
+}
+
+impl<Cipher, NonceSize, TagSize, const L_TABLE_SIZE: usize> BlockCipherEncClosure
+    for EncryptClosure<'_, '_, '_, Cipher, NonceSize, TagSize, L_TABLE_SIZE>
+where
+    Cipher: BlockSizeUser<BlockSize = U16> + BlockCipherEncrypt + BlockCipherDecrypt,
+    NonceSize: sealed::NonceSizes,
+    TagSize: sealed::TagSizes,
+{
+    #[inline]
+    fn call<B: BlockCipherEncBackend<BlockSize = U16>>(self, backend: &B) {
+        let Self {
+            ocb,
+            nonce,
+            associated_data,
+            buffer,
+            tag,
+        } = self;
+
+        let offset_0 =
+            initial_offset_with_backend::<B, NonceSize>(backend, nonce, TagSize::to_u32());
+        let mut state = State::new(offset_0);
+
+        let full_len = buffer.len() / BLOCK_LEN * BLOCK_LEN;
+        let (blocks, partial) = buffer.split_at(full_len);
+        ocb.encrypt_blocks(backend, blocks, &mut state);
+        ocb.encrypt_partial(backend, partial, &mut state);
+
+        *tag = ocb.compute_tag(backend, associated_data, &mut state.checksum, &state.offset);
+    }
+}
+
+/// [`BlockCipherDecClosure`] which decrypts the full blocks of a message.
+struct DecryptClosure<'a, 'i, 'o, Cipher, NonceSize, TagSize, const L_TABLE_SIZE: usize>
+where
+    NonceSize: sealed::NonceSizes,
+    TagSize: sealed::TagSizes,
+{
+    ocb: &'a Ocb3<Cipher, NonceSize, TagSize, L_TABLE_SIZE>,
+    blocks: InOutBuf<'i, 'o, u8>,
+    state: &'a mut State,
+}
+
+impl<Cipher, NonceSize, TagSize, const L_TABLE_SIZE: usize> BlockSizeUser
+    for DecryptClosure<'_, '_, '_, Cipher, NonceSize, TagSize, L_TABLE_SIZE>
+where
+    NonceSize: sealed::NonceSizes,
+    TagSize: sealed::TagSizes,
+{
+    type BlockSize = U16;
+}
+
+impl<Cipher, NonceSize, TagSize, const L_TABLE_SIZE: usize> BlockCipherDecClosure
+    for DecryptClosure<'_, '_, '_, Cipher, NonceSize, TagSize, L_TABLE_SIZE>
+where
+    Cipher: BlockSizeUser<BlockSize = U16> + BlockCipherEncrypt + BlockCipherDecrypt,
+    NonceSize: sealed::NonceSizes,
+    TagSize: sealed::TagSizes,
+{
+    #[inline]
+    fn call<B: BlockCipherDecBackend<BlockSize = U16>>(self, backend: &B) {
+        let Self { ocb, blocks, state } = self;
+        ocb.decrypt_blocks(backend, blocks, state);
+    }
+}
+
+/// [`BlockCipherEncClosure`] which finishes decryption: partial block and tag.
+struct DecryptFinishClosure<'a, 'i, 'o, Cipher, NonceSize, TagSize, const L_TABLE_SIZE: usize>
+where
+    NonceSize: sealed::NonceSizes,
+    TagSize: sealed::TagSizes,
+{
+    ocb: &'a Ocb3<Cipher, NonceSize, TagSize, L_TABLE_SIZE>,
+    associated_data: &'a [u8],
+    tail: InOutBuf<'i, 'o, u8>,
+    state: &'a mut State,
+    tag: &'a mut Tag<TagSize>,
+}
+
+impl<Cipher, NonceSize, TagSize, const L_TABLE_SIZE: usize> BlockSizeUser
+    for DecryptFinishClosure<'_, '_, '_, Cipher, NonceSize, TagSize, L_TABLE_SIZE>
+where
+    NonceSize: sealed::NonceSizes,
+    TagSize: sealed::TagSizes,
+{
+    type BlockSize = U16;
+}
+
+impl<Cipher, NonceSize, TagSize, const L_TABLE_SIZE: usize> BlockCipherEncClosure
+    for DecryptFinishClosure<'_, '_, '_, Cipher, NonceSize, TagSize, L_TABLE_SIZE>
+where
+    Cipher: BlockSizeUser<BlockSize = U16> + BlockCipherEncrypt + BlockCipherDecrypt,
+    NonceSize: sealed::NonceSizes,
+    TagSize: sealed::TagSizes,
+{
+    #[inline]
+    fn call<B: BlockCipherEncBackend<BlockSize = U16>>(self, backend: &B) {
+        let Self {
+            ocb,
+            associated_data,
+            tail,
+            state,
+            tag,
+        } = self;
+        ocb.decrypt_partial(backend, tail, state);
+        *tag = ocb.compute_tag(backend, associated_data, &mut state.checksum, &state.offset);
+    }
 }
 
 #[cfg(test)]
@@ -645,8 +834,11 @@ mod tests {
         const TAGLEN: u32 = 16;
 
         let cipher = aes::Aes128::new(&Array(key));
-        let (bottom, stretch) =
-            nonce_dependent_variables::<aes::Aes128, U12>(&cipher, &Nonce::from(nonce), TAGLEN);
+        let (bottom, stretch) = nonce_dependent_variables::<U12>(
+            |block| cipher.encrypt_block(block),
+            &Nonce::from(nonce),
+            TAGLEN,
+        );
         let offset_0 = initial_offset::<aes::Aes128, U12>(&cipher, &Nonce::from(nonce), TAGLEN);
 
         assert_eq!(bottom, expected_bottom, "bottom");

@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+### Changed
+- Use the `cipher` backend API and process `ParBlocksSize` blocks in parallel ([#706])
+
 ## 0.2.0 (2026-08-24)
 ### Added
 - `bytes` feature ([#631])
@@ -26,6 +30,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Removed
 - `std` and `stream` features ([#662])
 
+[#706]: https://github.com/RustCrypto/AEADs/issues/706
 [#606]: https://github.com/RustCrypto/AEADs/pull/606
 [#631]: https://github.com/RustCrypto/AEADs/pull/631
 [#662]: https://github.com/RustCrypto/AEADs/pull/662

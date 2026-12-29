@@ -205,6 +205,10 @@ impl<Aes> fmt::Debug for AesGcmSiv<Aes> {
     }
 }
 
+// `AesGcmSiv` has no custom `Drop`: the key is cleared by the drop of `key_generating_key`.
+#[cfg(feature = "zeroize")]
+impl<Aes: zeroize::ZeroizeOnDrop> zeroize::ZeroizeOnDrop for AesGcmSiv<Aes> {}
+
 /// AES-GCM-SIV: Misuse-Resistant Authenticated Encryption Cipher (RFC8452).
 struct Cipher<Aes>
 where

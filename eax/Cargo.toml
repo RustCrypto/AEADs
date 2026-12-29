@@ -23,6 +23,9 @@ cmac = "0.8"
 ctr = "0.10"
 ctutils = "0.4"
 
+# optional dependencies
+zeroize = { version = "1", optional = true, default-features = false }
+
 [dev-dependencies]
 aead = { version = "0.6", features = ["dev"], default-features = false }
 aes = "0.9"
@@ -34,6 +37,7 @@ arrayvec = ["aead/arrayvec"]
 bytes = ["aead/bytes"]
 getrandom = ["aead/getrandom"]
 rand_core = ["aead/rand_core"]
+zeroize = ["dep:zeroize", "cipher/zeroize", "cmac/zeroize", "ctr/zeroize"]
 
 [lints]
 workspace = true

@@ -37,6 +37,7 @@ arrayvec = ["aead/arrayvec"]
 bytes = ["aead/bytes"]
 getrandom = ["aead/getrandom"]
 rand_core = ["aead/rand_core"]
+zeroize = ["dep:zeroize", "aes?/zeroize", "polyval/zeroize"]
 
 [lints]
 workspace = true

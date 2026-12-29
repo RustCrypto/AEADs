@@ -330,6 +330,16 @@ where
     }
 }
 
+// `Ccm` has no custom `Drop`: the key is cleared by the drop of `cipher`.
+#[cfg(feature = "zeroize")]
+impl<C, M, N> zeroize::ZeroizeOnDrop for Ccm<C, M, N>
+where
+    C: BlockSizeUser<BlockSize = U16> + BlockCipherEncrypt + zeroize::ZeroizeOnDrop,
+    M: ArraySize + TagSize,
+    N: ArraySize + NonceSize,
+{
+}
+
 impl<C, M, N> fmt::Debug for Ccm<C, M, N>
 where
     C: BlockSizeUser<BlockSize = U16> + BlockCipherEncrypt,

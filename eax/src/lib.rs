@@ -286,6 +286,26 @@ where
     }
 }
 
+#[cfg(feature = "zeroize")]
+impl<Cipher, M> Drop for Eax<Cipher, M>
+where
+    Cipher: BlockSizeUser<BlockSize = U16> + BlockCipherEncrypt + Clone + KeyInit,
+    M: TagSize,
+{
+    fn drop(&mut self) {
+        use zeroize::Zeroize;
+        self.key.zeroize();
+    }
+}
+
+#[cfg(feature = "zeroize")]
+impl<Cipher, M> zeroize::ZeroizeOnDrop for Eax<Cipher, M>
+where
+    Cipher: BlockSizeUser<BlockSize = U16> + BlockCipherEncrypt + Clone + KeyInit,
+    M: TagSize,
+{
+}
+
 impl<Cipher, M> fmt::Debug for Eax<Cipher, M>
 where
     Cipher: BlockSizeUser<BlockSize = U16> + BlockCipherEncrypt + Clone + KeyInit,

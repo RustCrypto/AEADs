@@ -91,6 +91,15 @@ where
     }
 }
 
+// `Mgm` has no custom `Drop`: the key is cleared by the drop of `cipher`.
+#[cfg(feature = "zeroize")]
+impl<C> zeroize::ZeroizeOnDrop for Mgm<C>
+where
+    C: BlockCipherEncrypt + zeroize::ZeroizeOnDrop,
+    C::BlockSize: MgmBlockSize,
+{
+}
+
 impl<C> KeySizeUser for Mgm<C>
 where
     C: BlockCipherEncrypt + KeyInit,

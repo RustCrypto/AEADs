@@ -37,7 +37,7 @@ bytes = ["aead/bytes"]
 getrandom = ["aead/getrandom"]
 rand_core = ["aead/rand_core"]
 reduced-round = []
-zeroize = ["dep:zeroize", "chacha20/zeroize"]
+zeroize = ["dep:zeroize", "chacha20/zeroize", "cipher/zeroize", "poly1305/zeroize"]
 
 [lints]
 workspace = true

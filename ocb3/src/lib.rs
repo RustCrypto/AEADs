@@ -478,6 +478,33 @@ where
     }
 }
 
+#[cfg(feature = "zeroize")]
+impl<Cipher, NonceSize, TagSize, const L_TABLE_SIZE: usize> Drop
+    for Ocb3<Cipher, NonceSize, TagSize, L_TABLE_SIZE>
+where
+    NonceSize: sealed::NonceSizes,
+    TagSize: sealed::TagSizes,
+{
+    fn drop(&mut self) {
+        use zeroize::Zeroize;
+        self.ll_star.zeroize();
+        self.ll_dollar.zeroize();
+        self.ll.zeroize();
+    }
+}
+
+// The key-dependent L values are cleared by the `Drop` impl above,
+// the key itself by the drop of `cipher`.
+#[cfg(feature = "zeroize")]
+impl<Cipher, NonceSize, TagSize, const L_TABLE_SIZE: usize> zeroize::ZeroizeOnDrop
+    for Ocb3<Cipher, NonceSize, TagSize, L_TABLE_SIZE>
+where
+    Cipher: zeroize::ZeroizeOnDrop,
+    NonceSize: sealed::NonceSizes,
+    TagSize: sealed::TagSizes,
+{
+}
+
 impl<Cipher, NonceSize, TagSize, const L_TABLE_SIZE: usize> fmt::Debug
     for Ocb3<Cipher, NonceSize, TagSize, L_TABLE_SIZE>
 where
